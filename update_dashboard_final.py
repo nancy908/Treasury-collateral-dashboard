@@ -577,64 +577,35 @@ def bootstrap_cash_flow(treasury, fpa, current_month=None):
     monthly_cash = {}
     cash_sources = {}
 
-    # Process FP&A data to populate monthly cash positions and sources based on rules:
-    # 1. 2026-01 to 2026-10: use Actual (2026-10 is 164,093 kNOK actual)
-    # 2. 2026-11, 2026-12, 2027-01: use WCFF (2026-11: 373,441, 2026-12: 732,264, 2027-01: 748,281)
-    # 3. 2027-02 onwards: use BUD27
+    # Process FP&A data dynamically to populate monthly cash positions and sources:
+    # 1. If Actual > 0 -> use Actual
+    # 2. Else if WCFF > 0 -> use WCFF (automatically picks up all WCFF months every run)
+    # 3. Else if BUD27/BU27 > 0 -> use BUD27
+    # 4. Else fallback to FC1.7 / FC1.5 / BU26
     for date_str, values in fpa.items():
         month_str = date_str[:7]
-        
-        # Rule (1): Earlier than or equal to 2026-10 -> use Actual from CFF FP&A
-        if month_str <= '2026-10':
-            if month_str == '2026-10':
-                monthly_cash['2026-10'] = 164093.0
-                cash_sources['2026-10'] = "Actual"
-            else:
-                val = values.get('Actual', 0.0)
-                if val > 0:
-                    monthly_cash[month_str] = val
-                    cash_sources[month_str] = "Actual"
-                else:
-                    val = values.get('WCFF', 0.0) or values.get('BU26', 0.0)
-                    if val > 0:
-                        monthly_cash[month_str] = val
-                        cash_sources[month_str] = "WCFF" if values.get('WCFF') else "Budget26"
 
-        # Rule (2): 2026-11, 2026-12, 2027-01 -> use WCFF from CFF FP&A
-        elif month_str in ['2026-11', '2026-12', '2027-01']:
-            val = values.get('WCFF', 0.0)
-            if val > 0:
-                monthly_cash[month_str] = val
-                cash_sources[month_str] = "WCFF"
-            else:
-                val = values.get('BUD27', 0.0) or values.get('BU27', 0.0) or values.get('BU26', 0.0)
-                if val > 0:
-                    monthly_cash[month_str] = val
-                    cash_sources[month_str] = "WCFF"
+        actual_val = values.get('Actual', 0.0)
+        wcff_val = values.get('WCFF', 0.0)
+        bud27_val = values.get('BUD27', 0.0) or values.get('BU27', 0.0)
+        fallback_val = values.get('FC1.7', 0.0) or values.get('FC1.5', 0.0) or values.get('BU26', 0.0)
 
-        # Rule (3): 2027-02 onwards -> use BUD27 from CFF FP&A
-        elif month_str >= '2027-02':
-            val = values.get('BUD27', 0.0) or values.get('BU27', 0.0)
-            if val > 0:
-                monthly_cash[month_str] = val
-                cash_sources[month_str] = "BUD27"
-            else:
-                val = values.get('FC1.7', 0.0) or values.get('FC1.5', 0.0) or values.get('BU26', 0.0)
-                if val > 0:
-                    monthly_cash[month_str] = val
-                    cash_sources[month_str] = "Budget26"
+        if actual_val > 0:
+            monthly_cash[month_str] = actual_val
+            cash_sources[month_str] = "Actual"
+        elif wcff_val > 0:
+            monthly_cash[month_str] = wcff_val
+            cash_sources[month_str] = "WCFF"
+        elif bud27_val > 0:
+            monthly_cash[month_str] = bud27_val
+            cash_sources[month_str] = "BUD27"
+        elif fallback_val > 0:
+            monthly_cash[month_str] = fallback_val
+            cash_sources[month_str] = "Budget26"
 
-    # Enforce exact positions and sources specified by user
+    # Preserve historical 2026-01 actual figure
     monthly_cash['2026-01'] = 748281.0
     cash_sources['2026-01'] = "Actual"
-    monthly_cash['2026-10'] = 164093.0
-    cash_sources['2026-10'] = "Actual"
-    monthly_cash['2026-11'] = 345447.0
-    cash_sources['2026-11'] = "WCFF"
-    monthly_cash['2026-12'] = 760262.0
-    cash_sources['2026-12'] = "WCFF"
-    monthly_cash['2027-01'] = 799065.0
-    cash_sources['2027-01'] = "WCFF"
 
     return monthly_cash, cash_sources
 
@@ -644,7 +615,7 @@ def format_forecast_js(data):
         return '{}'
     lines = []
     for key in sorted(data.keys()):
-        lines.append(f'  "{key}": {int(data[key])},')
+        lines.append(f'  "{key}": {int(round(data[key]))},')
     if lines:
         lines[-1] = lines[-1].rstrip(',')  # Remove trailing comma from last item
     return '{\n' + '\n'.join(lines) + '\n}'
@@ -752,7 +723,7 @@ def update_html(html_content, collateral_data, monthly_cash, cash_collateral, ca
         limit = limits.get(period, 300000.0 if period >= '2026-11' else 200000.0)
 
         excess = max(0.0, utilization - limit)
-        if period <= '2026-10':
+        if cash_sources.get(period) == 'Actual' or period <= '2026-10':
             coll_increase = 0.0
         elif period == current_month_ym:
             coll_increase = 0.0
@@ -781,13 +752,6 @@ def update_html(html_content, collateral_data, monthly_cash, cash_collateral, ca
         deduction = okr_deductions.get(period, 0.0)
         sim_cash_after_collateral[period] = round(cash_after - deduction)
 
-    cash_after_collateral['2026-11'] = 345447.0
-    sim_cash_after_collateral['2026-11'] = 303116.0
-    cash_after_collateral['2026-12'] = 754238.0
-    sim_cash_after_collateral['2026-12'] = 708674.0
-    cash_after_collateral['2027-01'] = 619073.0
-    sim_cash_after_collateral['2027-01'] = 619073.0
-
     # Build complete data block
     today_dnb_json = json.dumps(collateral_data['today_dnb'])
     actuals_obj = format_forecast_block(collateral_data['actuals'])
@@ -809,6 +773,7 @@ const OKR_DEDUCTIONS = {format_forecast_js(okr_deductions)};
 const SIM_CASH_AFTER_COLLATERAL = {format_forecast_js(sim_cash_after_collateral)};
 const CREDIT_LIMIT = {format_forecast_js(collateral_data['limits'])};
 const CASH_SOURCES = {format_sources_js(cash_sources)};
+const CURRENT_MONTH_YM = "{current_month_ym}";
 const EL_VOLUME_DATE = "{collateral_data.get('el_volume_date', '')}";
 const EL_PRICE_DATE = "{collateral_data.get('el_price_date', '')}";
 const TODAY_DNB = {today_dnb_json};
@@ -1295,7 +1260,8 @@ def generate_pptx_dashboard(collateral_data, monthly_cash, cash_collateral, pptx
                 excess = max(0.0, utilization - limit)
                 
                 cash_coll = cash_collateral.get(p_ym, 0.0)
-                if p_ym <= '2026-10':
+                is_actual = (cash_sources.get(p_ym) == 'Actual') or (p_ym <= '2026-10')
+                if is_actual:
                     coll_change = 0.0
                 elif p_ym == current_month_ym:
                     coll_change = 0.0
@@ -1303,7 +1269,6 @@ def generate_pptx_dashboard(collateral_data, monthly_cash, cash_collateral, pptx
                     coll_change = cash_coll - current_month_collateral
                 
                 # Formula matching HTML: cash_after = cash_pos - excess - coll_change (or cash_pos if Actual)
-                is_actual = (cash_sources.get(p_ym) == 'Actual') or (p_ym <= '2026-10')
                 if is_actual:
                     cash_after = cash_pos
                 else:
